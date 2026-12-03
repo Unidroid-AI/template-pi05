@@ -13,6 +13,9 @@ Thumbs.db
 **/.vscode/
 *.swp
 
+# Machine-specific records of the last dataset and training run (train/ud_train.py).
+train/runs/
+
 # pi05_droid_jointpos checkpoint. Download into weights/; see README.md.
 weights/params/
 weights/assets/

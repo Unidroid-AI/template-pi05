@@ -2,6 +2,15 @@ entry: policy:Pi05DroidJointposBrain
 horizon: 15
 action_dim: 8
 policy_config: pi05_droid_jointpos
+# Robot interface, read by brain/spec.py for both training and inference. See train/README.md.
+# state_dim: arm joints plus the gripper (gripper last).
+state_dim: 8
+# Leading action dims that are joint targets learned as differences from the state. The gripper stays absolute.
+delta_dims: 7
+# Folder under weights/assets/ with norm_stats.json. `ud_train.py export` sets it for a fine-tune.
+asset_id: droid
+# true when the weights were trained with LoRA adapters. `ud_train.py export` sets it.
+lora: false
 # JAX reserves exactly this much, whatever the GPU size. A batch of 16 envs fits.
 max_gpu_mem_gb: 16
 # The policy reads these two cameras only. The simulator skips the rest.

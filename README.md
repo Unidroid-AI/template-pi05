@@ -19,11 +19,14 @@ Start here to submit a pi0.5 VLA (OpenPI runtime) to a Unidroid challenge.
 ---
 
 Not tied to a task: it serves any pi0.5 checkpoint. The reference code loads the released `pi05_droid_jointpos`
-checkpoint. Copy your trained weights into `weights/` and submit.
+checkpoint. Train your own weights with the workflow in [`train/README.md`](train/README.md), or copy weights you
+trained elsewhere into `weights/`, and submit.
 
 ## Quick start
 
-1. **Add weights.** For the released checkpoint run `scripts/fetch_weights.sh`. For your own, replace `weights/params/` and `weights/assets/`.
+1. **Add weights.** For the released checkpoint run `scripts/fetch_weights.sh`. To fine-tune it on a dataset, follow
+   [`train/README.md`](train/README.md): `python train/ud_train.py prepare <dataset>`, `stats`, `fit`, `export`.
+   For weights trained elsewhere, replace `weights/params/` and `weights/assets/` and set `asset_id` in `agent.yaml`.
 2. **Hash them.**
    ```bash
    udcli submission hash --path .
@@ -46,7 +49,8 @@ Everything except the file layout that `udcli submission check` enforces.
 |---|---|
 | `brain/policy.py` | Inference: loads the checkpoint, answers each observation |
 | `brain/adapt.py` | Observation and action conversion |
-| `train/` | Training notes or scripts (uploaded, not evaluated) |
+| `brain/spec.py` | Robot interface read from `agent.yaml`; builds the OpenPI config for both training and inference |
+| `train/` | Training workflow `ud_train.py` and its guide (uploaded, not evaluated) |
 | `tests/` | Unit tests (`pytest`) |
 | `agent.yaml` | Brain config; `weights:` is rewritten by `udcli submission hash` |
 | `weights/` | Checkpoint; Git-ignored, pushed to your Hugging Face repo at submit time |
@@ -54,7 +58,7 @@ Everything except the file layout that `udcli submission check` enforces.
 ## Brain details
 
 - `agent.yaml` sets `policy_config` to `pi05_droid_jointpos`, horizon 15.
-- The reference policy reads an exterior camera, a wrist camera, arm joints and the gripper. Camera names, joint count and action dimension are robot-specific: change them in `agent.yaml` and `brain/adapt.py`.
+- The reference policy reads an exterior camera, a wrist camera, arm joints and the gripper. Camera names, joint count and action dimension are robot-specific: change them in `agent.yaml` (keys in `train/README.md`); `brain/adapt.py` holds the image preprocessing.
 - OpenPI turns joint-position deltas into absolute joint targets. The gripper closes when its command is above 0.5.
 - All envs of a scene go through the model in one pass, padded to 1, 4 or 16 rows and compiled at start, so results don't depend on timing.
 - `observation.image_hw` is `126x224`; the simulator resizes frames once on the GPU.

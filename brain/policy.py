@@ -5,10 +5,11 @@
 
 """pi0.5 DROID joint-position brain reference implementation.
 
-``weights/`` is the released ``pi05_droid_jointpos`` checkpoint. The OpenPI
-runtime lives in the brain image. The policy reads the left exterior and wrist
-cameras, the seven arm joints, and the gripper, then returns an 8-D
-absolute joint command.
+``weights/`` is the released ``pi05_droid_jointpos`` checkpoint or a fine-tune of
+it. The OpenPI runtime lives in the brain image. The policy reads an exterior and
+a wrist camera, the arm joints, and the gripper, then returns an absolute joint
+command. The robot interface comes from ``agent.yaml`` through ``spec.Spec``, the
+same object that ``train/ud_train.py`` trains with.
 """
 
 from __future__ import annotations
@@ -21,9 +22,7 @@ from pathlib import Path
 import numpy as np
 from adapt import BATCH_SIZES, IMAGE_HW, joint_chunk, padded_rows, resize_with_pad, row_slices, stack_padded
 from brain_comm.brain import Brain
-
-# Flow-matching noise is drawn at the checkpoint width, before the 8-D output slice.
-_NOISE_SHAPE = (15, 32)
+from spec import MODEL_ACTION_DIM, Spec, build_train_config
 
 # OpenPI's ``Policy`` only exposes a one-example ``infer``. Batching reuses its pieces.
 _POLICY_PARTS = ("_input_transform", "_output_transform", "_sample_actions", "_sample_kwargs", "_rng")
@@ -39,14 +38,17 @@ class Pi05DroidJointposBrain(Brain):
     def setup(self, device: str, weights_dir: Path, config: dict) -> None:
         # JAX follows CUDA_VISIBLE_DEVICES, which the server sets for this replica.
         del device
-        self.horizon = int(config["horizon"])
-        self.action_dim = int(config["action_dim"])
+        self._spec = Spec.from_config(config)
+        self.horizon = self._spec.horizon
+        self.action_dim = self._spec.action_dim
+        # Flow-matching noise is drawn at the checkpoint width, before the action slice.
+        self._noise_shape = (self.horizon, MODEL_ACTION_DIM)
         _limit_gpu_memory(config.get("max_gpu_mem_gb"))
-        self._policy = _load_policy(weights_dir)
+        self._policy = _load_policy(weights_dir, self._spec)
         if not _can_batch(self._policy):
             print("pi0.5: this OpenPI build cannot batch; answering one row per call", file=sys.stderr)
         # Compile every batch size now, so no control step waits for XLA.
-        _warm_up(self._policy)
+        _warm_up(self._policy, self._spec, self._noise_shape)
         self._instructions: list[str] = []
 
     def begin_episode(self, episode_ids: list[str], seeds: list[int], instructions: list[str]) -> None:
@@ -67,51 +69,29 @@ class Pi05DroidJointposBrain(Brain):
         if len(self._instructions) != count:
             raise ValueError(f"{len(self._instructions)} instructions for {count} envs")
         # Noise is drawn per row in row order, from the generator the server reseeded.
-        noises = [np.random.standard_normal(_NOISE_SHAPE).astype(np.float32) for _ in range(count)]
+        noises = [np.random.standard_normal(self._noise_shape).astype(np.float32) for _ in range(count)]
         examples = [
             _example(exterior[index], wrist[index], joints[index], grip[index], self._instructions[index])
             for index in range(count)
         ]
-        chunks = [joint_chunk(actions, self.horizon) for actions in _infer(self._policy, examples, noises)]
+        chunks = [joint_chunk(actions, self.horizon, self.action_dim) for actions in _infer(self._policy, examples, noises)]
         stacked = np.stack(chunks, axis=0).astype(np.float32)
         if stacked.shape[-1] != self.action_dim:
             raise ValueError(f"action width {stacked.shape[-1]} != {self.action_dim}")
         return stacked
 
 
-def _load_policy(weights_dir: Path):
+def _load_policy(weights_dir: Path, spec: Spec):
     if not (weights_dir / "params" / "_METADATA").is_file():
         raise FileNotFoundError(f"pi0.5 checkpoint is missing params/_METADATA in {weights_dir}")
-    import openpi.models.pi0_config as pi0_config
-    import openpi.policies.droid_policy as droid_policy
-    import openpi.transforms as transforms
-    from openpi.models.model import ModelType
+    stats = weights_dir / "assets" / spec.asset_id / "norm_stats.json"
+    if not stats.is_file():
+        raise FileNotFoundError(f"missing {stats}: asset_id in agent.yaml must name a folder under weights/assets/")
     from openpi.policies import policy_config
-    from openpi.training.config import AssetsConfig
-    from openpi.training.config import DataConfig
-    from openpi.training.config import SimpleDataConfig
-    from openpi.training.config import TrainConfig
 
-    # Same decode as the simeval ``pi05_droid_jointpos`` config: joint deltas
-    # become absolute positions, and the gripper stays absolute.
-    train_config = TrainConfig(
-        name="pi05_droid_jointpos",
-        exp_name="inference",
-        model=pi0_config.Pi0Config(action_horizon=_NOISE_SHAPE[0], pi05=True),
-        data=SimpleDataConfig(
-            assets=AssetsConfig(asset_id="droid"),
-            data_transforms=lambda _model: transforms.Group(
-                inputs=[droid_policy.DroidInputs(model_type=ModelType.PI05)],
-                outputs=[
-                    transforms.AbsoluteActions(transforms.make_bool_mask(7, -1)),
-                    droid_policy.DroidOutputs(),
-                ],
-            ),
-            base_config=DataConfig(prompt_from_task=True),
-        ),
-        wandb_enabled=False,
-    )
-    return policy_config.create_trained_policy(train_config, weights_dir)
+    # The same config trains the model (train/ud_train.py), so the transforms cannot differ.
+    # Joint targets are decoded from differences to absolute positions; the gripper stays absolute.
+    return policy_config.create_trained_policy(build_train_config(spec), weights_dir)
 
 
 def _limit_gpu_memory(max_gpu_mem_gb: float | None) -> None:
@@ -178,10 +158,11 @@ def _infer_batch(policy, examples: list[dict], noises: list[np.ndarray]) -> list
     ]
 
 
-def _warm_up(policy) -> None:
+def _warm_up(policy, spec: Spec, noise_shape: tuple[int, int]) -> None:
     blank = np.zeros((*IMAGE_HW, 3), dtype=np.uint8)
-    example = _example(blank, blank, np.zeros(7, dtype=np.float32), np.zeros(1, dtype=np.float32), "warm up")
-    noise = np.random.RandomState(0).standard_normal(_NOISE_SHAPE).astype(np.float32)
+    joints = np.zeros(spec.state_dim - 1, dtype=np.float32)
+    example = _example(blank, blank, joints, np.zeros(1, dtype=np.float32), "warm up")
+    noise = np.random.RandomState(0).standard_normal(noise_shape).astype(np.float32)
     for size in BATCH_SIZES if _can_batch(policy) else BATCH_SIZES[:1]:
         _infer(policy, [example] * size, [noise] * size)
 

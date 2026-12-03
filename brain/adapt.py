@@ -89,23 +89,24 @@ def resize_with_pad(image: np.ndarray, height: int = IMAGE_HW[0], width: int = I
     return np.asarray(canvas)
 
 
-def joint_chunk(actions: np.ndarray, horizon: int) -> np.ndarray:
+def joint_chunk(actions: np.ndarray, horizon: int, action_dim: int = 8) -> np.ndarray:
     """Keep absolute joint targets [rad] and snap the gripper.
 
     The pi0.5 DROID joint-position config adds the observed joints back onto
-    the first seven columns, so those values are already absolute. The eighth
+    the leading action columns, so those values are already absolute. The last
     column is the gripper. A value above 0.5 closes it.
 
     Args:
-        actions: Policy actions, shape [H, 8] or wider.
+        actions: Policy actions, shape [H, action_dim] or wider.
         horizon: Number of steps to keep.
+        action_dim: Width of one command, gripper last.
 
     Returns:
-        Actions, shape [horizon, 8]. The last column is 0 open or 1 closed.
+        Actions, shape [horizon, action_dim]. The last column is 0 open or 1 closed.
     """
     raw = np.asarray(actions, dtype=np.float32)
-    chunk = raw[:horizon, :8].copy()
-    if chunk.shape != (horizon, 8):
-        raise ValueError(f"expected at least {(horizon, 8)} actions, got {raw.shape}")
+    chunk = raw[:horizon, :action_dim].copy()
+    if chunk.shape != (horizon, action_dim):
+        raise ValueError(f"expected at least {(horizon, action_dim)} actions, got {raw.shape}")
     chunk[..., -1] = (chunk[..., -1] > 0.5).astype(chunk.dtype)
     return chunk
